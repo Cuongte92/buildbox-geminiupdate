@@ -821,7 +821,7 @@ final class LocalLLMManager: @unchecked Sendable {
             defer { llama_sampler_free(sampler) }
 
             let clampedRepeat = max(1.0, min(1.5, repeatPenalty))
-            llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, clampedRepeat, 0.0, 0.0))
+            //llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, clampedRepeat, 0.0, 0.0))
 
             if temperature <= 0.05 {
                 llama_sampler_chain_add(sampler, llama_sampler_init_greedy())

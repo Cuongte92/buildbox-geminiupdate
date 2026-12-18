@@ -8,7 +8,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-
+      
       - name: Prepare source
         run: |
           mkdir -p BuildApp
@@ -19,55 +19,38 @@ jobs:
             echo "Copying src/..."
             cp -r src/* BuildApp/ 2>/dev/null || true
           fi
+          echo "Swift files:"
           find BuildApp -name "*.swift"
-
-      - name: Download llama.xcframework
-        run: |
-          echo "Downloading latest llama.xcframework..."
-          curl -L -f -o llama.zip "https://github.com/ggml-org/llama.cpp/releases/latest/download/llama-xcframework.zip" || {
-            echo "Latest release URL changed, trying to fetch asset URL via GitHub API..."
-            ASSET_URL=$(curl -s https://api.github.com/repos/ggml-org/llama.cpp/releases/latest \
-              | grep -oE 'https://[^"]*xcframework\.zip' | head -n 1)
-            if [ -z "$ASSET_URL" ]; then
-              echo "ERROR: Không tìm thấy file xcframework.zip trong release mới nhất của llama.cpp"
-              exit 1
-            fi
-            curl -L -f -o llama.zip "$ASSET_URL"
-          }
-          mkdir -p llama_fw
-          unzip -o llama.zip -d llama_fw/
-          LLAMA_SLICE=$(find llama_fw -type d -name "ios-arm64" | head -n 1)
-          echo "LLAMA_SLICE=$LLAMA_SLICE" >> "$GITHUB_ENV"
-          echo "Using slice: $LLAMA_SLICE"
-          ls -la "$LLAMA_SLICE"
-
-      - name: Compile with swiftc + llama
+      
+      - name: Compile with swiftc
         run: |
           SWIFT_FILES=$(find BuildApp -name "*.swift" | sort)
           if [ -z "$SWIFT_FILES" ]; then
             echo "ERROR: No Swift files found!"
             exit 1
           fi
+          echo "Files to compile:"
+          echo "$SWIFT_FILES"
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          swiftc -parse-as-library \
-            -target arm64-apple-ios17.0 \
-            -sdk "$SDK_PATH" \
-            -F "$LLAMA_SLICE" \
-            -o BuildAppBinary $SWIFT_FILES \
-            -framework Foundation \
-            -framework UIKit \
-            -framework SwiftUI \
-            -framework llama \
-            -Xlinker -rpath -Xlinker @executable_path/Frameworks
+          echo "SDK: $SDK_PATH"
+          swiftc --version
+          echo "--- Compiling (errors will show below) ---"
+          # shellcheck disable=SC2086
+          swiftc -parse-as-library -target arm64-apple-ios17.0 -sdk "$SDK_PATH" -o BuildAppBinary $SWIFT_FILES -framework Foundation -framework UIKit -framework SwiftUI
+          echo "Exit code: $?"
           ls -lh BuildAppBinary
-
+          file BuildAppBinary
+      
       - name: Package IPA
         run: |
           APP_NAME="BuildApp"
-          mkdir -p "$APP_NAME.app/Frameworks"
+          BUNDLE_ID="com.buildbox.app"
+          
+          # Create app bundle
+          mkdir -p "$APP_NAME.app"
           cp BuildAppBinary "$APP_NAME.app/$APP_NAME"
-          cp -r "$LLAMA_SLICE/llama.framework" "$APP_NAME.app/Frameworks/"
-
+          
+          # Create Info.plist
           cat > "$APP_NAME.app/Info.plist" << 'PLISTEOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -96,12 +79,14 @@ jobs:
           </dict>
           </plist>
           PLISTEOF
-
+          
+          # Package as IPA
           mkdir -p Payload
           cp -r "$APP_NAME.app" Payload/
           zip -r BuildApp-unsigned.ipa Payload/
+          echo "IPA created:"
           ls -lh *.ipa
-
+      
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:

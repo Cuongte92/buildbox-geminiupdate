@@ -21,21 +21,32 @@ jobs:
           fi
           find BuildApp -name "*.swift"
 
-      - name: Download llama.xcframework
+      - name: Get or Build llama.xcframework
         run: |
-          echo "Downloading latest llama.xcframework..."
-          curl -L -f -o llama.zip "https://github.com/ggml-org/llama.cpp/releases/latest/download/llama-xcframework.zip" || {
-            ASSET_URL=$(curl -s https://api.github.com/repos/ggml-org/llama.cpp/releases/latest \
-              | grep -oE 'https://[^"]*xcframework\.zip' | head -n 1)
-            if [ -z "$ASSET_URL" ]; then
-              echo "ERROR: Không tìm thấy file xcframework.zip"
-              exit 1
-            fi
-            curl -L -f -o llama.zip "$ASSET_URL"
-          }
           mkdir -p llama_fw
-          unzip -o llama.zip -d llama_fw/
+          # 1. Thử tìm file xcframework.zip trong 10 release gần nhất
+          ASSET_URL=$(curl -s "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10" \
+            | grep -oE 'https://[^"]*xcframework\.zip' | head -n 1 || true)
+
+          if [ -n "$ASSET_URL" ]; then
+            echo "Found prebuilt xcframework: $ASSET_URL"
+            curl -L -f -o llama.zip "$ASSET_URL"
+            unzip -o llama.zip -d llama_fw/
+          else
+            echo "No prebuilt xcframework found, cloning and building from source..."
+            git clone --depth 1 https://github.com/ggml-org/llama.cpp.git llama_src
+            cd llama_src
+            chmod +x build-xcframework.sh
+            ./build-xcframework.sh
+            cd ..
+            cp -r llama_src/build-apple/llama.xcframework llama_fw/
+          fi
+
           LLAMA_SLICE=$(find llama_fw -type d -name "ios-arm64" | head -n 1)
+          if [ -z "$LLAMA_SLICE" ]; then
+            echo "ERROR: Không tìm thấy slice ios-arm64 sau khi chuẩn bị llama.xcframework"
+            exit 1
+          fi
           echo "LLAMA_SLICE=$LLAMA_SLICE" >> "$GITHUB_ENV"
           echo "Using slice: $LLAMA_SLICE"
           ls -la "$LLAMA_SLICE"

@@ -1012,7 +1012,7 @@ final class LocalLLMManager: @unchecked Sendable {
             }
 
             var modelParams = llama_model_default_params()
-            modelParams.n_gpu_layers = 99
+            modelParams.n_gpu_layers = 0
             // modelParams.use_mmap = true
 
             guard let loaded = llama_model_load_from_file(finalPath, modelParams) else {

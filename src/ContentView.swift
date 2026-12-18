@@ -1229,20 +1229,19 @@ final class LocalLLMManager: @unchecked Sendable {
                     )
                 }
             }
-            if written > 0 {
-                if Int(written) >= outBuf.count {
-                    var largerBuf = [CChar](repeating: 0, count: Int(written) + 8)
-                    let retryWritten = chatMsgs.withUnsafeBufferPointer { msgPtr -> Int32 in
-                        largerBuf.withUnsafeMutableBufferPointer { bufPtr in
-                            llama_chat_apply_template(templatePtr, msgPtr.baseAddress, msgPtr.count, true, bufPtr.baseAddress, Int32(bufPtr.count))
-                        }
+        if written > 0 {
+            if Int(written) >= outBuf.count {
+                var largerBuf = [CChar](repeating: 0, count: Int(written) + 8)
+                let retryWritten = chatMsgs.withUnsafeBufferPointer { msgPtr -> Int32 in
+                    largerBuf.withUnsafeMutableBufferPointer { bufPtr in
+                        llama_chat_apply_template(templatePtr, msgPtr.baseAddress, msgPtr.count, true, bufPtr.baseAddress, Int32(bufPtr.count))
                     }
-                    if retryWritten > 0 {
-                        return String(cString: largerBuf)
-                    }
-                } else {
-                    return String(cString: outBuf)
                 }
+                if retryWritten > 0 {
+                return String(cString: largerBuf) + "<think>\n\n</think>\n\n"
+                }
+            } else {
+                return String(cString: outBuf) + "<think>\n\n</think>\n\n"
             }
         }
 

@@ -1188,69 +1188,92 @@ final class LocalLLMManager: @unchecked Sendable {
         return llama_decode(ctx, batch)
     }
 
-    private func formatChatPrompt(model: OpaquePointer, systemPrompt: String, messages: [[String: String]]) -> String {
-        var normalized: [(role: String, content: String)] = []
-        let trimmedSys = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedSys.isEmpty {
-            normalized.append((role: "system", content: trimmedSys))
+    private func formatChatPrompt(
+        model: OpaquePointer,
+        systemPrompt: String,
+        messages: [[String: String]],
+        disableThinking: Bool = true
+    ) -> String {
+    var normalized: [(role: String, content: String)] = []
+    let trimmedSys = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    // Chặn cả <think> lẫn "Thinking Process:" của Qwen3.5
+    let noThinkRule = "/no_think\nDo not output 'Thinking Process:' or analyze instructions. Reply directly to the user."
+    let finalSys = disableThinking
+        ? (trimmedSys.isEmpty ? noThinkRule : "\(trimmedSys)\n\(noThinkRule)")
+        : trimmedSys
+    if !finalSys.isEmpty {
+        normalized.append((role: "system", content: finalSys))
+    }
+
+    for item in messages {
+        guard let role = item["role"], let content = item["content"], !content.isEmpty else { continue }
+        normalized.append((role: role, content: content))
+    }
+
+    let noThinkSuffix = disableThinking ? "<think>\n\n</think>\n\n" : ""
+
+    if let templatePtr = llama_model_chat_template(model, nil), !normalized.isEmpty {
+        var cStrings: [UnsafeMutablePointer<CChar>] = []
+        cStrings.reserveCapacity(normalized.count * 2)
+        var chatMsgs: [llama_chat_message] = []
+        chatMsgs.reserveCapacity(normalized.count)
+
+        for entry in normalized {
+            guard let rPtr = strdup(entry.role), let cPtr = strdup(entry.content) else { continue }
+            cStrings.append(rPtr)
+            cStrings.append(cPtr)
+            chatMsgs.append(llama_chat_message(role: rPtr, content: cPtr))
         }
-        for item in messages {
-            guard let role = item["role"], let content = item["content"], !content.isEmpty else { continue }
-            normalized.append((role: role, content: content))
+        defer {
+            for ptr in cStrings { free(ptr) }
         }
 
-        if let templatePtr = llama_model_chat_template(model, nil), !normalized.isEmpty {
-            var cStrings: [UnsafeMutablePointer<CChar>] = []
-            cStrings.reserveCapacity(normalized.count * 2)
-            var chatMsgs: [llama_chat_message] = []
-            chatMsgs.reserveCapacity(normalized.count)
+        let estChars = max(1024, normalized.reduce(0) { $0 + $1.content.utf8.count + 64 } * 2)
+        var outBuf = [CChar](repeating: 0, count: estChars)
+        let written = chatMsgs.withUnsafeBufferPointer { msgPtr -> Int32 in
+            outBuf.withUnsafeMutableBufferPointer { bufPtr in
+                llama_chat_apply_template(
+                    templatePtr,
+                    msgPtr.baseAddress,
+                    msgPtr.count,
+                    true,
+                    bufPtr.baseAddress,
+                    Int32(bufPtr.count)
+                )
+            }
+        }
 
-            for entry in normalized {
-                guard let rPtr = strdup(entry.role), let cPtr = strdup(entry.content) else { continue }
-                cStrings.append(rPtr)
-                cStrings.append(cPtr)
-                chatMsgs.append(llama_chat_message(role: rPtr, content: cPtr))
-            }
-            defer {
-                for ptr in cStrings { free(ptr) }
-            }
-
-            let estChars = max(1024, normalized.reduce(0) { $0 + $1.content.utf8.count + 64 } * 2)
-            var outBuf = [CChar](repeating: 0, count: estChars)
-            let written = chatMsgs.withUnsafeBufferPointer { msgPtr -> Int32 in
-                outBuf.withUnsafeMutableBufferPointer { bufPtr in
-                    llama_chat_apply_template(
-                        templatePtr,
-                        msgPtr.baseAddress,
-                        msgPtr.count,
-                        true,
-                        bufPtr.baseAddress,
-                        Int32(bufPtr.count)
-                    )
-                }
-            }
         if written > 0 {
             if Int(written) >= outBuf.count {
                 var largerBuf = [CChar](repeating: 0, count: Int(written) + 8)
                 let retryWritten = chatMsgs.withUnsafeBufferPointer { msgPtr -> Int32 in
                     largerBuf.withUnsafeMutableBufferPointer { bufPtr in
-                        llama_chat_apply_template(templatePtr, msgPtr.baseAddress, msgPtr.count, true, bufPtr.baseAddress, Int32(bufPtr.count))
+                        llama_chat_apply_template(
+                            templatePtr,
+                            msgPtr.baseAddress,
+                            msgPtr.count,
+                            true,
+                            bufPtr.baseAddress,
+                            Int32(bufPtr.count)
+                        )
                     }
                 }
                 if retryWritten > 0 {
-                return String(cString: largerBuf) + "<think>\n\n</think>\n\n"
+                    return String(cString: largerBuf) + noThinkSuffix
                 }
             } else {
-                return String(cString: outBuf) + "<think>\n\n</think>\n\n"
+                return String(cString: outBuf) + noThinkSuffix
             }
         }
+    }
 
-        var chatML = ""
-        for entry in normalized {
-            chatML += "<|im_start|>\(entry.role)\n\(entry.content)<|im_end|>\n"
-        }
-        chatML += "<|im_start|>assistant\n"
-        return chatML
+    var chatML = ""
+    for entry in normalized {
+        chatML += "<|im_start|>\(entry.role)\n\(entry.content)<|im_end|>\n"
+    }
+    chatML += "<|im_start|>assistant\n" + noThinkSuffix
+    return chatML
     }
 
     private func tokenize(vocab: OpaquePointer?, text: String, addSpecial: Bool) -> [llama_token] {

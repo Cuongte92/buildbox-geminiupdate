@@ -1,6 +1,17 @@
 name: Build IPA (llama)
 on:
   workflow_dispatch:
+    inputs:
+      llama_ref:
+        description: "Optional ggml-org/llama.cpp tag or commit (leave empty for latest)"
+        required: false
+        default: ""
+        type: string
+      force_source_build:
+        description: "Force building ios-device from source instead of prebuilt xcframework"
+        required: false
+        default: false
+        type: boolean
 jobs:
   build:
     runs-on: macos-latest
@@ -21,28 +32,120 @@ jobs:
           fi
           find BuildApp -name "*.swift"
 
-      - name: Get or Build llama.xcframework
+      - name: Resolve llama.cpp & Xcode version
+        id: llama-meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_LLAMA_REF: ${{ inputs.llama_ref }}
+          FORCE_SOURCE_BUILD: ${{ inputs.force_source_build }}
         run: |
-          mkdir -p llama_fw
-          # 1. Thử tìm file xcframework.zip trong 10 release gần nhất
-          ASSET_URL=$(curl -s "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10" \
-            | grep -oE 'https://[^"]*xcframework\.zip' | head -n 1 || true)
-
-          if [ -n "$ASSET_URL" ]; then
-            echo "Found prebuilt xcframework: $ASSET_URL"
-            curl -L -f -o llama.zip "$ASSET_URL"
-            unzip -o llama.zip -d llama_fw/
-          else
-            echo "No prebuilt xcframework found, cloning and building from source..."
-            git clone --depth 1 https://github.com/ggml-org/llama.cpp.git llama_src
-            cd llama_src
-            chmod +x build-xcframework.sh
-            ./build-xcframework.sh
-            cd ..
-            cp -r llama_src/build-apple/llama.xcframework llama_fw/
+          XCODE_VER=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{gsub(/[()]/,"",b); print v"-"b}')
+          if [ -z "$XCODE_VER" ]; then
+            echo "ERROR: Could not detect Xcode version"
+            exit 1
           fi
 
-          LLAMA_SLICE=$(find llama_fw -type d -name "ios-arm64" | head -n 1)
+          AUTH_ARGS=()
+          if [ -n "$GH_TOKEN" ]; then
+            AUTH_ARGS=(-H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json")
+          fi
+
+          ASSET_URL=""
+          RELEASE_TAG=""
+          RESOLVED_REF=""
+
+          if [ -n "$INPUT_LLAMA_REF" ]; then
+            RESOLVED_REF="$INPUT_LLAMA_REF"
+            if [ "$FORCE_SOURCE_BUILD" != "true" ]; then
+              RELEASE_JSON=$(curl -sfL "${AUTH_ARGS[@]}" "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/${INPUT_LLAMA_REF}" || true)
+              if [ -n "$RELEASE_JSON" ]; then
+                ASSET_URL=$(printf '%s' "$RELEASE_JSON" | grep -oE 'https://[^"]*xcframework\.zip' | head -n 1 || true)
+                RELEASE_TAG="$INPUT_LLAMA_REF"
+              fi
+            fi
+            REF_SHA=$(git ls-remote https://github.com/ggml-org/llama.cpp.git "$INPUT_LLAMA_REF" "refs/tags/${INPUT_LLAMA_REF}^{}" "refs/tags/${INPUT_LLAMA_REF}" "refs/heads/${INPUT_LLAMA_REF}" | head -n 1 | awk '{print substr($1,1,12)}' || true)
+            SAFE_REF=$(printf '%s' "${REF_SHA:-$INPUT_LLAMA_REF}" | tr -c 'A-Za-z0-9._-' '-')
+            if [ -n "$ASSET_URL" ] && [ "$FORCE_SOURCE_BUILD" != "true" ]; then
+              LLAMA_VER="prebuilt-${RELEASE_TAG}"
+            else
+              LLAMA_VER="src-${SAFE_REF}"
+            fi
+          else
+            if [ "$FORCE_SOURCE_BUILD" != "true" ]; then
+              RELEASES_JSON=$(curl -sfL "${AUTH_ARGS[@]}" "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10" || true)
+              if [ -n "$RELEASES_JSON" ]; then
+                ASSET_URL=$(printf '%s' "$RELEASES_JSON" | grep -oE 'https://[^"]*xcframework\.zip' | head -n 1 || true)
+                if [ -n "$ASSET_URL" ]; then
+                  RELEASE_TAG=$(printf '%s' "$ASSET_URL" | sed -E 's|.*/download/([^/]+)/.*|\1|')
+                fi
+              fi
+            fi
+            HEAD_SHA=$(git ls-remote https://github.com/ggml-org/llama.cpp.git HEAD | awk '{print substr($1,1,12)}' || true)
+            if [ -n "$ASSET_URL" ] && [ "$FORCE_SOURCE_BUILD" != "true" ]; then
+              LLAMA_VER="prebuilt-${RELEASE_TAG:-${HEAD_SHA:-unknown}}"
+            else
+              LLAMA_VER="src-${HEAD_SHA:-head}"
+            fi
+          fi
+
+          echo "llama_ver=$LLAMA_VER" >> "$GITHUB_OUTPUT"
+          echo "llama_ref=$RESOLVED_REF" >> "$GITHUB_OUTPUT"
+          echo "asset_url=$ASSET_URL" >> "$GITHUB_OUTPUT"
+          echo "xcode_ver=$XCODE_VER" >> "$GITHUB_OUTPUT"
+          echo "Resolved: llama_ver=$LLAMA_VER, llama_ref=${RESOLVED_REF:-<HEAD>}, xcode_ver=$XCODE_VER, has_prebuilt=$([ -n "$ASSET_URL" ] && echo true || echo false)"
+
+      - name: Cache llama.xcframework
+        id: cache-llama
+        uses: actions/cache@v4
+        with:
+          path: llama_fw/llama.xcframework
+          key: llama-xcframework-ios-device-${{ steps.llama-meta.outputs.llama_ver }}-${{ steps.llama-meta.outputs.xcode_ver }}
+
+      - name: Get or Build llama.xcframework (ios-device)
+        if: steps.cache-llama.outputs.cache-hit != 'true'
+        env:
+          ASSET_URL: ${{ steps.llama-meta.outputs.asset_url }}
+          LLAMA_REF: ${{ steps.llama-meta.outputs.llama_ref }}
+          FORCE_SOURCE_BUILD: ${{ inputs.force_source_build }}
+        run: |
+          rm -rf llama_fw llama_tmp llama_src llama.zip
+          mkdir -p llama_fw
+
+          if [ -n "$ASSET_URL" ] && [ "$FORCE_SOURCE_BUILD" != "true" ]; then
+            echo "Found prebuilt xcframework: $ASSET_URL"
+            curl -L -f -o llama.zip "$ASSET_URL"
+            mkdir -p llama_tmp
+            unzip -o -q llama.zip -d llama_tmp/
+            EXTRACTED_FW=$(find llama_tmp -maxdepth 4 -type d -name "llama.xcframework" | head -n 1)
+            if [ -z "$EXTRACTED_FW" ]; then
+              echo "ERROR: llama.xcframework not found inside prebuilt zip"
+              exit 1
+            fi
+            mv "$EXTRACTED_FW" llama_fw/llama.xcframework
+            rm -rf llama_tmp llama.zip
+          else
+            echo "Building llama.xcframework (ios-device only) from source..."
+            if [ -n "$LLAMA_REF" ]; then
+              git clone https://github.com/ggml-org/llama.cpp.git llama_src
+              git -C llama_src checkout "$LLAMA_REF"
+            else
+              git clone --depth 1 https://github.com/ggml-org/llama.cpp.git llama_src
+            fi
+            cd llama_src
+            chmod +x build-xcframework.sh
+            ./build-xcframework.sh ios-device
+            cd ..
+            if [ ! -d llama_src/build-apple/llama.xcframework ]; then
+              echo "ERROR: build-xcframework.sh did not produce llama.xcframework"
+              exit 1
+            fi
+            mv llama_src/build-apple/llama.xcframework llama_fw/llama.xcframework
+            rm -rf llama_src
+          fi
+
+      - name: Locate ios-arm64 slice
+        run: |
+          LLAMA_SLICE=$(find llama_fw/llama.xcframework -type d -name "ios-arm64" | head -n 1)
           if [ -z "$LLAMA_SLICE" ]; then
             echo "ERROR: Không tìm thấy slice ios-arm64 sau khi chuẩn bị llama.xcframework"
             exit 1

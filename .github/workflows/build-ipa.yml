@@ -62,13 +62,21 @@ jobs:
           swiftc -parse-as-library \
             -target arm64-apple-ios17.0 \
             -sdk "$SDK_PATH" \
+            -Xcc -isysroot -Xcc "$SDK_PATH" \
             -F "$LLAMA_SLICE" \
             -o BuildAppBinary $SWIFT_FILES \
             -framework Foundation \
             -framework UIKit \
             -framework SwiftUI \
+            -framework Metal \
+            -framework Accelerate \
             -framework llama \
             -Xlinker -rpath -Xlinker @executable_path/Frameworks
+          if ! nm -u BuildAppBinary | grep -q "mtmd_init_from_file"; then
+            echo "ERROR: BuildAppBinary did not link libmtmd (mtmd_init_from_file missing)!"
+            exit 1
+          fi
+          echo "Verified libmtmd symbols linked in BuildAppBinary."
           ls -lh BuildAppBinary
 
       - name: Package IPA
@@ -76,7 +84,7 @@ jobs:
           APP_NAME="BuildApp"
           mkdir -p "$APP_NAME.app/Frameworks"
           cp BuildAppBinary "$APP_NAME.app/$APP_NAME"
-          cp -r "$LLAMA_SLICE/llama.framework" "$APP_NAME.app/Frameworks/"
+          cp -R "$LLAMA_SLICE/llama.framework" "$APP_NAME.app/Frameworks/"
 
           cat > "$APP_NAME.app/Info.plist" << 'PLISTEOF'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -97,6 +105,10 @@ jobs:
             <string>APPL</string>
             <key>LSRequiresIPhoneOS</key>
             <true/>
+            <key>NSPhotoLibraryUsageDescription</key>
+            <string>Cho phép chọn ảnh từ thư viện để gửi cho AI phân tích.</string>
+            <key>NSPhotoLibraryAddUsageDescription</key>
+            <string>Cho phép lưu ảnh do AI tạo vào thư viện ảnh.</string>
             <key>UILaunchScreen</key>
             <dict/>
             <key>UISupportedInterfaceOrientations</key>

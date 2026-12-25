@@ -208,6 +208,8 @@ jobs:
             <string>APPL</string>
             <key>LSRequiresIPhoneOS</key>
             <true/>
+            <key>CADisableMinimumFrameDurationOnPhone</key>
+            <true/>
             <key>NSPhotoLibraryUsageDescription</key>
             <string>Cho phép chọn ảnh từ thư viện để gửi cho AI phân tích.</string>
             <key>NSPhotoLibraryAddUsageDescription</key>

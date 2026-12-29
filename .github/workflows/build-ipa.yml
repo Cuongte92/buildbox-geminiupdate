@@ -215,6 +215,16 @@ jobs:
             <string>${APP_VERSION}</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
+            <key>CFBundleIcons</key>
+            <dict>
+              <key>CFBundlePrimaryIcon</key>
+              <dict>
+                <key>CFBundleIconFiles</key>
+                <array>
+                  <string>AppIcon</string>
+                </array>
+              </dict>
+            </dict>
             <key>LSRequiresIPhoneOS</key>
             <true/>
             <key>CADisableMinimumFrameDurationOnPhone</key>

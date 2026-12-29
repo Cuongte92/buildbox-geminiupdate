@@ -193,6 +193,9 @@ jobs:
           cp BuildAppBinary "$APP_NAME.app/$APP_NAME"
           cp -R "$LLAMA_SLICE/llama.framework" "$APP_NAME.app/Frameworks/"
 
+          if [ -f "src/assets/IMG_8849 Medium.png" ]; then
+            sips -s format png -z 1024 1024 "src/assets/IMG_8849 Medium.png" --out "$APP_NAME.app/AppIcon.png"
+          fi
           cat > "$APP_NAME.app/Info.plist" << PLISTEOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
